@@ -2,7 +2,7 @@ name: Bot RSS Movie 24/7
 
 on:
   schedule:
-    # Berjalan otomatis setiap 30 menit
+    # Berjalan otomatis setiap 30 menit (UTC)
     - cron: '*/30 * * * *'
   workflow_dispatch:
     # Memungkinkan kamu klik "Run Workflow" manual buat tes
@@ -10,7 +10,7 @@ on:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    
+
     # Izin wajib agar bot bisa simpan history ke last_link.txt
     permissions:
       contents: write
@@ -18,14 +18,18 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.9'
+          python-version: '3.12'
+          cache: 'pip'
 
       - name: Install Dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install requests feedparser beautifulsoup4
 
       - name: Run RSS Bot
@@ -37,9 +41,14 @@ jobs:
 
       - name: Save Progress (Commit last_link.txt)
         run: |
+          touch last_link.txt
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add last_link.txt
-          # Commit hanya jika ada perubahan file (film baru masuk)
-          git commit -m "Update history: Film baru terkirim" || echo "Tidak ada film baru"
-          git push
+          if git diff --staged --quiet; then
+            echo "Tidak ada film baru"
+            exit 0
+          fi
+          git commit -m "Update history: Film baru terkirim [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME:-main}"
+          git push origin "HEAD:${GITHUB_REF_NAME:-main}"
