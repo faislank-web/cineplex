@@ -5,7 +5,7 @@ from io import BytesIO
 from urllib.parse import urljoin
 
 import requests
-from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
 
 # ================= KONFIGURASI AMAN =================
 TOKEN = os.getenv("TELEGRAM_TOKEN")
@@ -131,77 +131,44 @@ def translate_to_indonesian(text: str) -> str:
     return text
 
 
-def _extract_movies_from_json(obj, found: list[dict], seen: set[str]):
-    if isinstance(obj, dict):
-        title = (
-            obj.get("title")
-            or obj.get("movie_name")
-            or obj.get("name")
-            or obj.get("film_title")
-            or ""
-        )
-        movie_id = (
-            obj.get("movie_id")
-            or obj.get("id")
-            or obj.get("code")
-            or obj.get("slug")
-            or ""
-        )
-        poster = (
-            obj.get("poster_path")
-            or obj.get("poster")
-            or obj.get("image")
-            or obj.get("thumbnail")
-            or ""
-        )
-        if (
-            isinstance(title, str)
-            and title.strip()
-            and isinstance(movie_id, str)
-            and re.fullmatch(r"[A-Za-z0-9]{4,12}", movie_id.strip())
-            and isinstance(poster, str)
-            and ("http" in poster or poster.startswith("/"))
-        ):
-            link = f"https://m.21cineplex.com/id/movies/{movie_id.strip()}"
-            img_url = urljoin("https://m.21cineplex.com/", poster.strip())
-            key = normalize_movie_key(link, title)
-            if key not in seen:
-                seen.add(key)
-                found.append(
-                    {
-                        "title": title.strip(),
-                        "link": link,
-                        "key": key,
-                        "image": img_url,
-                    }
-                )
-        for v in obj.values():
-            _extract_movies_from_json(v, found, seen)
-    elif isinstance(obj, list):
-        for item in obj:
-            _extract_movies_from_json(item, found, seen)
-
-
 def scrape_21cineplex(url: str) -> list[dict]:
     found: list[dict] = []
     seen: set[str] = set()
 
-    res = requests.get(url, headers=HTTP_HEADERS, timeout=25)
-    res.raise_for_status()
-    soup = BeautifulSoup(res.text, "html.parser")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent=HTTP_HEADERS["User-Agent"],
+            locale="id-ID",
+        )
+        page = context.new_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(5000)
 
-    # 1. Coba baca data JSON dari __NEXT_DATA__ (paling akurat untuk UI baru)
-    next_data = soup.find("script", id="__NEXT_DATA__")
-    if next_data and next_data.string:
-        try:
-            data = json.loads(next_data.string)
-            _extract_movies_from_json(data, found, seen)
-        except Exception as e:
-            print(f"⚠️ Gagal parse __NEXT_DATA__ di {url}: {e}")
+        # Scroll sedikit agar lazy-loaded poster ikut termuat
+        for _ in range(3):
+            page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
+            page.wait_for_timeout(1200)
 
-    # 2. Fallback: parse langsung kartu <a href="/id/movies/...">
-    for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
+        items = page.eval_on_selector_all(
+            "a[href*='/movies/']",
+            """els => els.map(a => {
+                const img = a.querySelector('img');
+                const texts = Array.from(a.querySelectorAll('*'))
+                    .map(el => (el.innerText || '').trim())
+                    .filter(Boolean);
+                return {
+                    href: a.getAttribute('href') || '',
+                    src: img ? (img.getAttribute('src') || img.getAttribute('data-src') || '') : '',
+                    alt: img ? (img.getAttribute('alt') || '') : '',
+                    texts
+                };
+            })""",
+        )
+        browser.close()
+
+    for it in items:
+        href = (it.get("href") or "").strip()
         if "/movies/" not in href or "tabs=" in href:
             continue
 
@@ -210,29 +177,30 @@ def scrape_21cineplex(url: str) -> list[dict]:
         if key in seen:
             continue
 
-        img_tag = a.find("img")
-        img_url = ""
-        title = ""
-        if img_tag:
-            raw_img = (
-                img_tag.get("src")
-                or img_tag.get("data-src")
-                or img_tag.get("data-lazy-src")
-                or ""
-            ).strip()
-            if raw_img and not raw_img.startswith("data:"):
-                img_url = urljoin("https://m.21cineplex.com/", raw_img)
-            title = (img_tag.get("alt") or "").strip()
-
+        title = (it.get("alt") or "").strip()
         if not title:
-            # Ambil teks judul yang bukan durasi/rating/badge
-            for txt in a.stripped_strings:
-                if txt.lower() in {"advance ticket sales", "2d", "imax", "premiere"}:
+            for txt in it.get("texts") or []:
+                low = txt.lower()
+                if low in {
+                    "advance ticket sales",
+                    "2d",
+                    "imax",
+                    "premiere",
+                    "lagi tayang",
+                    "akan tayang",
+                }:
                     continue
-                if re.match(r"^\d+h\s*\d*m?$|^\d+m$|^tayang\s*:", txt.lower()):
+                if re.match(r"^\d+h\s*\d*m?$|^\d+m$|^tayang\s*:|^jual\s*:", low):
                     continue
                 title = txt
                 break
+
+        raw_img = (it.get("src") or "").strip()
+        img_url = (
+            urljoin("https://m.21cineplex.com/", raw_img)
+            if raw_img and not raw_img.startswith("data:")
+            else ""
+        )
 
         if title:
             seen.add(key)
@@ -314,7 +282,9 @@ def get_tmdb_data(title: str):
         )
 
         poster_path = (detail_id.get("poster_path") or "").strip()
-        poster_url = f"https://image.tmdb.org/t/p/w780{poster_path}" if poster_path else ""
+        poster_url = (
+            f"https://image.tmdb.org/t/p/w780{poster_path}" if poster_path else ""
+        )
 
         return {
             "found": True,
@@ -415,7 +385,7 @@ def send_telegram(template_caption: str, image_url: str, fallback_image_url: str
 
 
 def run():
-    print("🚀 Memulai pengecekan film baru dari m.21cineplex.com...")
+    print("🚀 Memulai pengecekan film baru dari m.21cineplex.com (Playwright)...")
     if not GROQ_API_KEYS:
         print("ℹ️ GROQ_KEYS kosong; terjemahan akan fallback ke MyMemory / teks asli.")
 
@@ -424,7 +394,6 @@ def run():
         with open(DB_FILE, "r", encoding="utf-8") as f:
             history_lines = [line.strip() for line in f.read().splitlines() if line.strip()]
 
-    # Simpan riwayat dalam format ter-normalisasi agar URL lama & baru tidak bentrok
     history_keys = {normalize_movie_key(line) for line in history_lines}
     new_entries = []
 
