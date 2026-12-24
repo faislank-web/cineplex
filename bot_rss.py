@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from io import BytesIO
 from urllib.parse import urljoin
 
@@ -145,7 +146,6 @@ def scrape_21cineplex(url: str) -> list[dict]:
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(5000)
 
-        # Scroll sedikit agar lazy-loaded poster ikut termuat
         for _ in range(3):
             page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
             page.wait_for_timeout(1200)
@@ -247,7 +247,6 @@ def get_tmdb_data(title: str):
             params={
                 "api_key": TMDB_KEY,
                 "language": "id-ID",
-                "append_to_response": "videos",
             },
             timeout=15,
         ).json()
@@ -259,28 +258,13 @@ def get_tmdb_data(title: str):
                 params={
                     "api_key": TMDB_KEY,
                     "language": "en-US",
-                    "append_to_response": "videos",
                 },
                 timeout=15,
             ).json()
             en_overview = (detail_en.get("overview") or "").strip()
             overview = translate_to_indonesian(en_overview) if en_overview else ""
-            if not (detail_id.get("videos") or {}).get("results"):
-                detail_id["videos"] = detail_en.get("videos", {})
 
         genres = ", ".join(g["name"] for g in detail_id.get("genres") or []) or "Movie"
-        videos = (detail_id.get("videos") or {}).get("results") or []
-        trailer = next(
-            (
-                f"https://www.youtube.com/watch?v={v['key']}"
-                for v in videos
-                if v.get("type") == "Trailer"
-                and v.get("site") == "YouTube"
-                and v.get("key")
-            ),
-            "",
-        )
-
         poster_path = (detail_id.get("poster_path") or "").strip()
         poster_url = (
             f"https://image.tmdb.org/t/p/w780{poster_path}" if poster_path else ""
@@ -291,7 +275,6 @@ def get_tmdb_data(title: str):
             "rating": f"{float(detail_id.get('vote_average') or 0):.1f}",
             "genre": genres,
             "synopsis": overview,
-            "trailer": trailer,
             "poster": poster_url,
         }
     except Exception as e:
@@ -299,7 +282,7 @@ def get_tmdb_data(title: str):
         return None
 
 
-def build_caption(header: str, title: str, tmdb: dict | None, movie_url: str = "") -> str:
+def build_caption(header: str, title: str, tmdb: dict | None) -> str:
     lines = [
         f"🔥 *{_escape_md(header)}*",
         "",
@@ -315,11 +298,6 @@ def build_caption(header: str, title: str, tmdb: dict | None, movie_url: str = "
             lines.append("")
             lines.append("📖 *Sinopsis:*")
             lines.append(f"_{_escape_md(snippet)}_")
-        if tmdb.get("trailer"):
-            lines.append("")
-            lines.append(f"📺 *Trailer:* [Klik Disini]({tmdb['trailer']})")
-    if movie_url:
-        lines.append(f"🎟 *Info 21:* [Lihat Jadwal]({movie_url})")
 
     return "\n".join(lines)
 
@@ -398,8 +376,8 @@ def run():
     new_entries = []
 
     sources = [
-        ("NOW PLAYING UPDATE", URL_NOW_PLAYING),
-        ("UPCOMING UPDATE", URL_UPCOMING),
+        ("NEW UPDATE / MASIH CAM", URL_NOW_PLAYING),
+        ("AKAN HADIR", URL_UPCOMING),
     ]
 
     for header, source_url in sources:
@@ -415,7 +393,7 @@ def run():
                 continue
 
             tmdb = get_tmdb_data(movie["title"])
-            cap = build_caption(header, movie["title"], tmdb, movie["link"])
+            cap = build_caption(header, movie["title"], tmdb)
             fallback_poster = tmdb.get("poster", "") if tmdb else ""
 
             if send_telegram(cap, movie["image"], fallback_poster).get("ok"):
@@ -423,6 +401,7 @@ def run():
                 history_keys.add(movie["key"])
                 new_entries.append(movie["link"])
                 print(f"✅ Terkirim: {movie['title']} ({movie['link']})")
+                time.sleep(2)
 
     if new_entries:
         with open(DB_FILE, "w", encoding="utf-8") as f:
