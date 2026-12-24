@@ -2,18 +2,22 @@ name: Bot RSS Movie 24/7
 
 on:
   schedule:
-    # Berjalan otomatis setiap 30 menit (UTC)
-    - cron: '*/30 * * * *'
+    # Berjalan otomatis setiap 1 jam (UTC)
+    - cron: '0 * * * *'
   workflow_dispatch:
     # Memungkinkan kamu klik "Run Workflow" manual buat tes
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bot-rss-movie
+  cancel-in-progress: false
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-
-    # Izin wajib agar bot bisa simpan history ke last_link.txt
-    permissions:
-      contents: write
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Repository
@@ -33,10 +37,11 @@ jobs:
           pip install requests feedparser beautifulsoup4
 
       - name: Run RSS Bot
-        # Bagian ini yang menyambungkan Rahasia kamu ke skrip
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          GROQ_KEYS: ${{ secrets.GROQ_KEYS }}
+          PYTHONUNBUFFERED: "1"
         run: python bot_rss.py
 
       - name: Save Progress (Commit last_link.txt)
@@ -50,5 +55,5 @@ jobs:
             exit 0
           fi
           git commit -m "Update history: Film baru terkirim [skip ci]"
-          git pull --rebase origin "${GITHUB_REF_NAME:-main}"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}"
           git push origin "HEAD:${GITHUB_REF_NAME:-main}"
