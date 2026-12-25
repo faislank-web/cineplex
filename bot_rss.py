@@ -29,7 +29,7 @@ GRUP_CONFIG = {
     "-1003839747899": {
         "footer": "@SheJua",
         "buttons": [
-            [{"text": "🎬 Cek Disini", "url": "https://t.me/+w6XDg0Ap0yhlY2I9"}],
+            [{"text": "🎬 Cek Disini", "url": "https://t.me/+1UMfX90JEZ85MzI1"}],
             [{"text": "📞 Hub. Admin", "url": "https://t.me/ksrfsj_bot"}],
         ],
     },
